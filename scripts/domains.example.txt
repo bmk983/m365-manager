@@ -1,0 +1,4 @@
+# Beispiel
+contoso.com
+https://www.example.org/
+microsoft.com
