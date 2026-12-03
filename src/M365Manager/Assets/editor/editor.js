@@ -254,10 +254,86 @@
       close.addEventListener('click', e => { e.stopPropagation(); closeTab(tab); });
       t.append(name, close);
       t.addEventListener('mousedown', e => { if (e.button === 1) { e.preventDefault(); closeTab(tab); } });
-      t.addEventListener('click', () => activate(tab));
+      t.addEventListener('click', () => { if (!tabDrag.suppressClick) activate(tab); });
+      t._tab = tab;
       el.append(t);
     }
+    el.querySelector('.tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     post({ t: 'dirty', count: tabs.filter(isDirty).length });
+  }
+
+  // Tableiste wie im integrierten Browser: Mausrad scrollt waagerecht, Tabs per Ziehen verschieben.
+  const tabDrag = { el: null, startX: 0, pointerId: null, dragging: false, suppressClick: false, scrollTimer: null };
+
+  function initTabStrip() {
+    const strip = $('tabs');
+    strip.addEventListener('wheel', e => {
+      const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      if (!d) return;
+      strip.scrollLeft += d;
+      e.preventDefault();
+    }, { passive: false });
+
+    strip.addEventListener('pointerdown', e => {
+      const t = e.target.closest('.tab');
+      if (e.button !== 0 || !t || e.target.closest('.close')) return;
+      Object.assign(tabDrag, { el: t, startX: e.clientX, pointerId: e.pointerId, dragging: false });
+    });
+
+    strip.addEventListener('pointermove', e => {
+      if (!tabDrag.el || e.pointerId !== tabDrag.pointerId) return;
+      if (!tabDrag.dragging) {
+        if (Math.abs(e.clientX - tabDrag.startX) < 5) return;
+        tabDrag.dragging = true;
+        strip.setPointerCapture(e.pointerId);
+        tabDrag.el.classList.add('dragging');
+        strip.classList.add('reordering');
+      }
+      moveDraggedTab(strip, e.clientX);
+      autoScrollTabs(strip, e.clientX);
+    });
+
+    const end = e => {
+      if (!tabDrag.el || (e && e.pointerId !== tabDrag.pointerId)) return;
+      const wasDragging = tabDrag.dragging;
+      clearInterval(tabDrag.scrollTimer);
+      tabDrag.el.classList.remove('dragging');
+      strip.classList.remove('reordering');
+      Object.assign(tabDrag, { el: null, pointerId: null, dragging: false, scrollTimer: null });
+      if (!wasDragging) return;
+      // Der Klick nach dem Loslassen soll den Tab nicht zusätzlich aktivieren.
+      tabDrag.suppressClick = true;
+      setTimeout(() => { tabDrag.suppressClick = false; }, 0);
+      tabs = [...strip.querySelectorAll('.tab')].map(x => x._tab);
+      renderTabs();
+      scheduleSessionSave();
+    };
+    strip.addEventListener('pointerup', end);
+    strip.addEventListener('pointercancel', end);
+    strip.addEventListener('lostpointercapture', end);
+  }
+
+  function moveDraggedTab(strip, x) {
+    const dragged = tabDrag.el;
+    for (const other of strip.querySelectorAll('.tab')) {
+      if (other === dragged) continue;
+      const r = other.getBoundingClientRect();
+      const mid = r.left + r.width / 2;
+      const before = dragged.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_PRECEDING;
+      if (before && x < mid) { strip.insertBefore(dragged, other); return; }
+      if (!before && x > mid) { strip.insertBefore(dragged, other.nextSibling); }
+    }
+  }
+
+  function autoScrollTabs(strip, x) {
+    clearInterval(tabDrag.scrollTimer);
+    const r = strip.getBoundingClientRect();
+    const dir = x < r.left + 30 ? -1 : x > r.right - 30 ? 1 : 0;
+    if (!dir) return;
+    tabDrag.scrollTimer = setInterval(() => {
+      strip.scrollLeft += dir * 12;
+      if (tabDrag.el) moveDraggedTab(strip, x);
+    }, 30);
   }
 
   function updateStatus() {
@@ -615,6 +691,7 @@
       if (handled) { e.preventDefault(); e.stopPropagation(); }
     }, true);
 
+    initTabStrip();
     $('btnNew').onclick = () => createTab();
     $('btnOpen').onclick = () => post({ t: 'open' });
     $('btnSave').onclick = () => active && save(active);
